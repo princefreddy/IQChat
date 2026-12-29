@@ -1,11 +1,29 @@
 /**
- * Centralized API client for HomiChat Web.
+ * Centralized API client for HomiChat Web & Desktop.
  * Handles base URL, JWT token injection, session cache cleanup, and safe retries.
  */
 
-const BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL ||
-  (typeof window !== "undefined" ? `http://${window.location.hostname}:8000` : "http://localhost:8000");
+const PRODUCTION_API_URL = "https://iqchat-backend.onrender.com";
+
+function resolveBaseUrl(): string {
+  if (typeof window !== "undefined") {
+    const desktopApiUrl = (window as any).homichatDesktop?.apiUrl;
+    if (desktopApiUrl) {
+      return desktopApiUrl;
+    }
+  }
+  if (process.env.NEXT_PUBLIC_API_URL) {
+    return process.env.NEXT_PUBLIC_API_URL;
+  }
+  if (process.env.NODE_ENV === "development") {
+    return typeof window !== "undefined"
+      ? `http://${window.location.hostname}:8000`
+      : "http://localhost:8000";
+  }
+  return PRODUCTION_API_URL;
+}
+
+const BASE_URL = resolveBaseUrl();
 const WS_BASE = BASE_URL.replace(/^http/, "ws");
 
 export const chatMemoryCache: Record<string, { chatInfo: any; messages: any[] }> = {};

@@ -1,0 +1,122 @@
+name: HomiChat Multi-Branch CI/CD & Windows .exe
+
+on:
+  push:
+    branches:
+      - main
+      - test
+      - frontend-web
+      - frontend-mobile
+      - frontend-desktop
+  pull_request:
+    branches:
+      - main
+      - test
+
+permissions:
+  contents: write
+
+env:
+  HOMICHAT_API_URL: https://iqchat-backend.onrender.com
+
+jobs:
+  verify-web:
+    name: Web Frontend Check
+    if: >-
+      github.ref_name == 'frontend-web' ||
+      github.ref_name == 'frontend-desktop' ||
+      github.ref_name == 'test' ||
+      github.ref_name == 'main'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - name: Production Web Build
+        env:
+          NEXT_PUBLIC_API_URL: ${{ env.HOMICHAT_API_URL }}
+        run: npx next build --webpack
+
+  verify-mobile:
+    name: Mobile Expo Check
+    if: >-
+      github.ref_name == 'frontend-mobile' ||
+      github.ref_name == 'test' ||
+      github.ref_name == 'main'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+
+  build-desktop-windows:
+    name: Build Windows Installer (.exe)
+    if: >-
+      github.ref_name == 'frontend-desktop' ||
+      github.ref_name == 'test' ||
+      github.ref_name == 'main'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Pillow for crisp rounded Windows .ico generation
+        run: pip install pillow
+
+      - name: Install Web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Install Desktop dependencies
+        working-directory: desktop
+        run: npm install
+
+      - name: Build HomiChat-Setup.exe
+        working-directory: desktop
+        env:
+          HOMICHAT_API_URL: ${{ env.HOMICHAT_API_URL }}
+        run: npm run dist:win
+
+      - name: Upload Windows .exe Artifact (Test & Prod)
+        uses: actions/upload-artifact@v4
+        with:
+          name: HomiChat-Windows-Installer-${{ github.ref_name }}
+          path: desktop/dist/HomiChat-Setup-*.exe
+          if-no-files-found: error
+
+      - name: Publish Official GitHub Release on Production (main)
+        if: github.event_name == 'push' && github.ref_name == 'main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.1.0-desktop
+          name: HomiChat Windows Desktop (v1.1.0)
+          body: |
+            Installateur officiel **HomiChat pour Windows (64-bit)**.
+            - Téléchargez `HomiChat-Setup-1.1.0.exe` ci-dessous et lancez l'installation.
+            - Connecté au serveur HomiChat en ligne et synchronisé avec les versions Web et Mobile.
+          files: desktop/dist/HomiChat-Setup-*.exe
+          draft: false
+          prerelease: false

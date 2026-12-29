@@ -32,3 +32,9 @@ Thumbs.db
 # Uploads
 backend/uploads/
 
+# Desktop build artifacts
+desktop/renderer/
+desktop/dist/
+desktop/build/icon.ico
+desktop/build/icon.png
+

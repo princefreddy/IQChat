@@ -1,0 +1,63 @@
+{
+  "name": "homichat-desktop",
+  "productName": "HomiChat",
+  "version": "1.1.0",
+  "description": "HomiChat — Messagerie Intentionnelle & Confidentielle pour Windows",
+  "author": "HomiChat",
+  "private": true,
+  "main": "src/main.js",
+  "scripts": {
+    "prepare:build": "node scripts/prepare-build.mjs",
+    "start": "node scripts/prepare-build.mjs && electron .",
+    "electron:only": "electron .",
+    "dist:win": "node scripts/prepare-build.mjs && electron-builder --win nsis --x64",
+    "dist:portable": "node scripts/prepare-build.mjs && electron-builder --win portable --x64"
+  },
+  "devDependencies": {
+    "electron": "^33.3.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.homichat.desktop",
+    "productName": "HomiChat",
+    "copyright": "Copyright © 2026 HomiChat",
+    "asar": true,
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "renderer/**/*",
+      "build/icon.ico",
+      "build/icon.png",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "HomiChat-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "HomiChat",
+      "uninstallDisplayName": "HomiChat",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
+      "deleteAppDataOnUninstall": false,
+      "runAfterFinish": true
+    }
+  }
+}

@@ -29,7 +29,10 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 app = FastAPI(title="HomiChat API")
 
 cors_origins_env = os.getenv("CORS_ORIGINS", "")
-allowed_origins = [o.strip() for o in cors_origins_env.split(",") if o.strip()] or ["*"]
+parsed_origins = [o.strip() for o in cors_origins_env.split(",") if o.strip()]
+if parsed_origins and "app://homichat" not in parsed_origins:
+    parsed_origins.append("app://homichat")
+allowed_origins = parsed_origins or ["*"]
 
 app.add_middleware(
     CORSMiddleware,
