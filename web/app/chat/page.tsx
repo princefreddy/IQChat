@@ -181,7 +181,7 @@ export default function ChatPage() {
               )}
             </button>
 
-            {user.username === "admin" && (
+            {(user.is_admin || user.username === "admin") && (
               <button
                 type="button"
                 onClick={() => {
@@ -224,7 +224,7 @@ export default function ChatPage() {
             <div style={{ display: activeView === "feed" ? "block" : "none", padding: "24px", textAlign: "center", color: "var(--text-secondary)", fontSize: "13px" }}>
               Parcourez et partagez des publications avec la communauté sur le Fil Public.
             </div>
-            {user.username === "admin" && (
+            {(user.is_admin || user.username === "admin") && (
               <div style={{ display: activeView === "announcement" ? "block" : "none", padding: "24px", textAlign: "center", color: "var(--text-secondary)", fontSize: "13px" }}>
                 Diffusez une annonce officielle à l&apos;ensemble des membres inscrits.
               </div>
@@ -326,7 +326,7 @@ export default function ChatPage() {
               <div style={{ fontSize: "13px", opacity: 0.7 }}>Ou explorez l&apos;Annuaire et le Fil Public à gauche.</div>
             </div>
 
-            {user.username === "admin" && (
+            {(user.is_admin || user.username === "admin") && (
               <div
                 style={{
                   display: activeView === "announcement" ? "flex" : "none",

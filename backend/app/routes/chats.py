@@ -684,10 +684,12 @@ async def send_announcement(
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if current_user.username != "admin":
+    from .auth import is_user_admin
+
+    if not is_user_admin(current_user):
         raise HTTPException(status_code=403, detail="Action réservée à l'administrateur.")
 
-    users = db.query(models.User).filter(models.User.username != "admin", models.User.is_banned == False).all()
+    users = db.query(models.User).filter(models.User.id != current_user.id, models.User.is_banned == False).all()
     if not users:
         return {"success": True, "sent_count": 0}
 

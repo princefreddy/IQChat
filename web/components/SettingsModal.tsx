@@ -698,7 +698,7 @@ export default function SettingsModal({ user, onClose, onSave }: any) {
                 </button>
               </div>
 
-              {user.username !== "admin" && (
+              {!(user.is_admin || user.username === "admin") && (
                 <div
                   style={{
                     padding: "16px",

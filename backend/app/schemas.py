@@ -52,6 +52,7 @@ class UserOut(UserBase):
     bio: Optional[str] = ""
     created_at: datetime
     is_online: Optional[bool] = False
+    is_admin: bool = False
     is_banned: bool = False
     is_in_quiet_hours: bool = False
 

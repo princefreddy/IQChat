@@ -535,7 +535,7 @@ export default function PublicationsFeed({ user, onStartChat }: { user: any; onS
                     <span>Partager</span>
                   </button>
 
-                  {(user.username === "admin" || user.id === pub.author_id) && (
+                  {(user.is_admin || user.username === "admin" || user.id === pub.author_id) && (
                     <button
                       type="button"
                       onClick={() => handleDeletePub(pub.id)}

@@ -9,6 +9,7 @@ import datetime
 from ..db.database import get_db
 from .. import models
 from ..services.auth_utils import get_current_user
+from .auth import is_user_admin
 
 router = APIRouter()
 
@@ -156,7 +157,7 @@ def get_publications(
     pinned_pub_id = None
     for pub in pubs:
         author = authors.get(pub.author_id)
-        if author and author.username == "admin":
+        if author and is_user_admin(author):
             pinned_pub_id = pub.id
             break
 
@@ -188,7 +189,7 @@ def get_publications(
                 likes=likes_q.get(pub.id, 0),
                 dislikes=0,
                 user_reaction=user_reactions.get(pub.id),
-                is_supreme_admin=(author.username == "admin") if author else False,
+                is_supreme_admin=is_user_admin(author) if author else False,
                 is_pinned=(pub.id == pinned_pub_id),
                 reposts_count=reposts.get(pub.id, 0),
                 repost_of_id=pub.repost_of_id,
@@ -255,7 +256,7 @@ def delete_publication(
     if not pub:
         raise HTTPException(status_code=404, detail="Publication introuvable")
 
-    if pub.author_id != current_user.id and current_user.username != "admin":
+    if pub.author_id != current_user.id and not is_user_admin(current_user):
         raise HTTPException(status_code=403, detail="Action non autorisée")
 
     db.query(models.PublicationReaction).filter(models.PublicationReaction.publication_id == id).delete()

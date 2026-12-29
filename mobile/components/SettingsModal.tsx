@@ -534,6 +534,7 @@ export default function SettingsModal({ visible, user, onClose, onSave, onLogout
                   </View>
                 </TouchableOpacity>
 
+                {!(user?.is_admin || user?.username === "admin") && (
                 <View style={styles.dangerZone}>
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 6 }}>
                     <Feather name="alert-triangle" size={16} color="#f87171" />
@@ -585,6 +586,7 @@ export default function SettingsModal({ visible, user, onClose, onSave, onLogout
                     </View>
                   )}
                 </View>
+                )}
               </>
             )}
           </ScrollView>

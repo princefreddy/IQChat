@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from ..db.database import get_db
 from .. import models, schemas
-from ..routes.auth import get_password_hash, verify_password
+from ..routes.auth import get_password_hash, verify_password, is_user_admin
 from ..services.websockets import manager
 from ..services.auth_utils import get_current_user, is_user_in_quiet_hours
 
@@ -12,6 +12,7 @@ router = APIRouter()
 def format_user_out(u: models.User) -> dict:
     u_dict = schemas.UserOut.model_validate(u).model_dump()
     raw_online = manager.is_user_online(u.id)
+    u_dict["is_admin"] = is_user_admin(u)
     u_dict["is_online"] = raw_online if getattr(u, "show_online_status", True) else False
     u_dict["is_in_quiet_hours"] = is_user_in_quiet_hours(u)
     return u_dict
@@ -153,7 +154,7 @@ def delete_my_account(
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if current_user.username == "admin":
+    if is_user_admin(current_user):
         raise HTTPException(status_code=400, detail="Impossible de supprimer le compte administrateur principal.")
 
     db.query(models.PublicationReaction).filter(models.PublicationReaction.user_id == current_user.id).delete()
@@ -181,13 +182,13 @@ def toggle_ban_user(
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if current_user.username != "admin":
+    if not is_user_admin(current_user):
         raise HTTPException(status_code=403, detail="Action réservée à l'administrateur.")
 
     target = db.query(models.User).filter(models.User.id == target_user_id).first()
     if not target:
         raise HTTPException(status_code=404, detail="Utilisateur introuvable.")
-    if target.username == "admin":
+    if is_user_admin(target):
         raise HTTPException(status_code=400, detail="Impossible de suspendre l'administrateur.")
 
     target.is_banned = not target.is_banned

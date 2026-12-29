@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from .db.database import engine, Base, run_auto_migrations
+from .db.database import engine, Base, SessionLocal, run_auto_migrations
 from .routes import auth, users, chats, messages, utils, publications
 from .services.websockets import websocket_endpoint, user_websocket_endpoint
 import os
@@ -18,9 +18,12 @@ mimetypes.add_type("image/heic", ".heic")
 mimetypes.add_type("image/heif", ".heif")
 mimetypes.add_type("audio/wav", ".wav")
 
-# Create database tables and apply safe column migrations
+# Create database tables, apply safe column migrations, run optional one-shot DB reset, and sync Admin account
 Base.metadata.create_all(bind=engine)
 run_auto_migrations()
+with SessionLocal() as _startup_db:
+    auth.maybe_reset_database_once(_startup_db)
+    auth.ensure_admin_account(_startup_db)
 
 # Ensure uploads directory exists
 UPLOAD_DIR = os.getenv("UPLOAD_DIR", os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads"))

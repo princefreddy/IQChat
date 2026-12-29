@@ -14,6 +14,7 @@ class User(Base):
     hashed_password = Column(String)
     avatar_url = Column(String, nullable=True)
     bio = Column(String, nullable=True, default="")
+    is_admin = Column(Boolean, default=False)
     is_banned = Column(Boolean, default=False)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
@@ -110,3 +111,11 @@ class PublicationReaction(Base):
     publication_id = Column(String, ForeignKey("publications.id"))
     user_id = Column(String, ForeignKey("users.id"))
     is_like = Column(Boolean)  # True = like, False = dislike
+
+
+class SystemMeta(Base):
+    __tablename__ = "system_meta"
+
+    key = Column(String, primary_key=True, index=True)
+    value = Column(String, nullable=False)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow)

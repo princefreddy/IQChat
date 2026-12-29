@@ -6,8 +6,10 @@ from ..services.auth_utils import create_access_token, is_user_in_quiet_hours
 import uuid
 import bcrypt
 import datetime
+import logging
 import os
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 WELCOME_MESSAGE_CONTENT = (
@@ -24,23 +26,162 @@ WELCOME_MESSAGE_CONTENT = (
 )
 
 
-def send_welcome_message(db: Session, new_user: models.User):
-    admin_user = db.query(models.User).filter(models.User.username == "admin").first()
+def get_configured_admin_username() -> str:
+    return (os.getenv("ADMIN_USERNAME") or "admin").strip() or "admin"
+
+
+def is_user_admin(user: models.User | None) -> bool:
+    if not user:
+        return False
+    return bool(
+        getattr(user, "is_admin", False)
+        or user.username == get_configured_admin_username()
+        or user.username == "admin"
+    )
+
+
+def maybe_reset_database_once(db: Session) -> bool:
+    """
+    One-shot database purge controlled by DB_RESET_TOKEN environment variable.
+    If DB_RESET_TOKEN is non-empty and differs from system_meta['last_db_reset_token'],
+    wipes all existing publications, reactions, messages, chats, and users ONCE,
+    records the token in system_meta so subsequent Render restarts/wake-ups never wipe again,
+    and lets ensure_admin_account() recreate the clean Admin account right after.
+    """
+    reset_token = (os.getenv("DB_RESET_TOKEN") or "").strip()
+    if not reset_token:
+        return False
+
+    meta = (
+        db.query(models.SystemMeta)
+        .filter(models.SystemMeta.key == "last_db_reset_token")
+        .first()
+    )
+    if meta and meta.value == reset_token:
+        return False
+
+    logger.warning(f"[HomiChat] Running one-time full database purge for DB_RESET_TOKEN='{reset_token}'...")
+
+    # Delete all rows in strict foreign-key dependency order (safe on PostgreSQL & SQLite)
+    db.query(models.PublicationReaction).delete(synchronize_session=False)
+    db.query(models.Publication).delete(synchronize_session=False)
+    db.query(models.Message).filter(models.Message.reply_to_id.isnot(None)).update(
+        {"reply_to_id": None}, synchronize_session=False
+    )
+    db.query(models.Message).delete(synchronize_session=False)
+    db.query(models.ChatMember).delete(synchronize_session=False)
+    db.query(models.Chat).delete(synchronize_session=False)
+    db.query(models.User).delete(synchronize_session=False)
+
+    now = datetime.datetime.utcnow()
+    if meta:
+        meta.value = reset_token
+        meta.updated_at = now
+    else:
+        db.add(
+            models.SystemMeta(
+                key="last_db_reset_token",
+                value=reset_token,
+                updated_at=now,
+            )
+        )
+
+    db.commit()
+    logger.warning(f"[HomiChat] Full database purge complete for DB_RESET_TOKEN='{reset_token}'.")
+    return True
+
+
+def ensure_admin_account(db: Session) -> models.User:
+    """
+    Creates or synchronizes the official Admin account from environment variables
+    (ADMIN_USERNAME, ADMIN_EMAIL, ADMIN_PASSWORD, ADMIN_FULL_NAME, ADMIN_BIO, ADMIN_AVATAR_URL).
+    """
+    target_username = get_configured_admin_username()
+    target_email = (os.getenv("ADMIN_EMAIL") or "admin@homichat.app").strip().lower() or "admin@homichat.app"
+    env_password = os.getenv("ADMIN_PASSWORD") or os.getenv("ADMIN_INITIAL_PASSWORD")
+    target_full_name = (os.getenv("ADMIN_FULL_NAME") or "Administration HomiChat").strip() or "Administration HomiChat"
+    target_bio = (os.getenv("ADMIN_BIO") or "Compte officiel d'accompagnement et d'annonces.").strip()
+    target_avatar = (os.getenv("ADMIN_AVATAR_URL") or "").strip()
+
+    admin_user = (
+        db.query(models.User).filter(models.User.is_admin == True).first()
+        or db.query(models.User).filter(models.User.username == target_username).first()
+        or db.query(models.User).filter(models.User.email == target_email).first()
+        or db.query(models.User).filter(models.User.username == "admin").first()
+    )
+
     if not admin_user:
-        default_admin_pwd = os.getenv("ADMIN_INITIAL_PASSWORD", "admin_royal_gold_homichat_pwd_2026")
-        hashed = bcrypt.hashpw(default_admin_pwd.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+        initial_pwd = env_password or "admin_royal_gold_homichat_pwd_2026"
+        hashed = bcrypt.hashpw(initial_pwd.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
         admin_user = models.User(
             id=str(uuid.uuid4()),
-            username="admin",
-            email="admin@homichat.app",
-            full_name="Administration HomiChat",
-            bio="Compte officiel d'accompagnement et d'annonces.",
+            username=target_username,
+            email=target_email,
+            full_name=target_full_name,
+            bio=target_bio,
             hashed_password=hashed,
-            avatar_url="https://api.dicebear.com/7.x/bottts/png?seed=admin",
+            avatar_url=target_avatar or f"https://api.dicebear.com/7.x/bottts/png?seed={target_username}",
+            is_admin=True,
+            is_banned=False,
         )
         db.add(admin_user)
         db.commit()
         db.refresh(admin_user)
+        return admin_user
+
+    dirty = False
+    if not getattr(admin_user, "is_admin", False):
+        admin_user.is_admin = True
+        dirty = True
+    if admin_user.is_banned:
+        admin_user.is_banned = False
+        dirty = True
+
+    if os.getenv("ADMIN_USERNAME") and admin_user.username != target_username:
+        conflict = (
+            db.query(models.User)
+            .filter(models.User.username == target_username, models.User.id != admin_user.id)
+            .first()
+        )
+        if not conflict:
+            admin_user.username = target_username
+            dirty = True
+
+    if os.getenv("ADMIN_EMAIL") and admin_user.email != target_email:
+        conflict = (
+            db.query(models.User)
+            .filter(models.User.email == target_email, models.User.id != admin_user.id)
+            .first()
+        )
+        if not conflict:
+            admin_user.email = target_email
+            dirty = True
+
+    if os.getenv("ADMIN_FULL_NAME") and admin_user.full_name != target_full_name:
+        admin_user.full_name = target_full_name
+        dirty = True
+
+    if os.getenv("ADMIN_BIO") and admin_user.bio != target_bio:
+        admin_user.bio = target_bio
+        dirty = True
+
+    if target_avatar and admin_user.avatar_url != target_avatar:
+        admin_user.avatar_url = target_avatar
+        dirty = True
+
+    if env_password and not bcrypt.checkpw(env_password.encode("utf-8"), admin_user.hashed_password.encode("utf-8")):
+        admin_user.hashed_password = bcrypt.hashpw(env_password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+        dirty = True
+
+    if dirty:
+        db.commit()
+        db.refresh(admin_user)
+
+    return admin_user
+
+
+def send_welcome_message(db: Session, new_user: models.User):
+    admin_user = ensure_admin_account(db)
 
     if new_user.id == admin_user.id:
         return
@@ -127,6 +268,7 @@ def get_password_hash(password: str) -> str:
 
 def serialize_user_out(user: models.User, is_online: bool = False) -> dict:
     data = schemas.UserOut.model_validate(user).model_dump()
+    data["is_admin"] = is_user_admin(user)
     data["is_online"] = is_online if getattr(user, "show_online_status", True) else False
     data["is_in_quiet_hours"] = is_user_in_quiet_hours(user)
     return data

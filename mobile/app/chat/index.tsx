@@ -528,7 +528,7 @@ export default function ChatListScreen() {
           </Text>
         </View>
 
-        {user?.username === "admin" && item.username !== "admin" ? (
+        {(user?.is_admin || user?.username === "admin") && !(item.is_admin || item.username === "admin") ? (
           <TouchableOpacity
             style={[
               styles.banBtn,
@@ -799,7 +799,7 @@ export default function ChatListScreen() {
           {hasNewFeed && <View style={styles.newFeedDot} />}
         </TouchableOpacity>
 
-        {user.username === "admin" && (
+        {(user.is_admin || user.username === "admin") && (
           <TouchableOpacity
             style={[styles.toggleBtn, { flex: 0.85 }, viewMode === "announce" && styles.activeToggle]}
             onPress={() => changeViewMode("announce")}
@@ -927,7 +927,7 @@ export default function ChatListScreen() {
           </View>
 
           {/* Admin Announcement Tab */}
-          {user.username === "admin" && (
+          {(user.is_admin || user.username === "admin") && (
             <View
               style={{
                 display: viewMode === "announce" ? "flex" : "none",

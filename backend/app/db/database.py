@@ -36,6 +36,7 @@ def run_auto_migrations():
 
     user_migrations = [
         ("bio", "VARCHAR DEFAULT ''"),
+        ("is_admin", f"BOOLEAN DEFAULT {bool_false}"),
         ("show_online_status", f"BOOLEAN DEFAULT {bool_true}"),
         ("read_receipts_enabled", f"BOOLEAN DEFAULT {bool_true}"),
         ("allow_dm_requests", f"BOOLEAN DEFAULT {bool_true}"),

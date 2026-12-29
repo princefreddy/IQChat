@@ -1,3 +1,7 @@
+param(
+  [switch]$SkipExe
+)
+
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -7,52 +11,59 @@ Write-Host "==========================================================" -Foregro
 Write-Host "  HomiChat - Compilation Windows (.exe) & Branches GitHub" -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 
-# 1. Compilation de l'installateur Windows HomiChat-Setup-1.1.0.exe
-Write-Host "`n[1/3] Installation des dependances Electron Desktop..." -ForegroundColor Yellow
-Set-Location (Join-Path $RepoRoot "desktop")
-npm install
-if ($LASTEXITCODE -ne 0) { throw "Echec de npm install dans desktop/" }
+$ExeFile = $null
 
-Write-Host "`n[2/3] Generation de l'icone HomiChat (.ico) et compilation de HomiChat-Setup-1.1.0.exe..." -ForegroundColor Yellow
-$env:HOMICHAT_API_URL = "https://iqchat-backend.onrender.com"
-npm run dist:win
-if ($LASTEXITCODE -ne 0) { throw "Echec de la compilation de l'installateur Windows .exe" }
+if (-not $SkipExe) {
+  Write-Host "`n[1/3] Verification des dependances Electron Desktop..." -ForegroundColor Yellow
+  Set-Location (Join-Path $RepoRoot "desktop")
+  if (-not (Test-Path (Join-Path $RepoRoot "desktop\node_modules\electron"))) {
+    npm install
+    if ($LASTEXITCODE -ne 0) { throw "Echec de npm install dans desktop/" }
+  }
 
-$ExeFile = Get-ChildItem -Path (Join-Path $RepoRoot "desktop\dist\HomiChat-Setup-*.exe") | Select-Object -First 1
-if (-not $ExeFile) {
-  throw "Le fichier HomiChat-Setup-*.exe n'a pas ete trouve dans desktop\dist\"
+  Write-Host "`n[2/3] Generation de l'icone HomiChat (.ico) et compilation de HomiChat-Setup-1.1.0.exe..." -ForegroundColor Yellow
+  $env:HOMICHAT_API_URL = "https://iqchat-backend.onrender.com"
+  npm run dist:win
+  if ($LASTEXITCODE -ne 0) { throw "Echec de la compilation de l'installateur Windows .exe" }
+
+  $ExeFile = Get-ChildItem -Path (Join-Path $RepoRoot "desktop\dist\HomiChat-Setup-*.exe") | Select-Object -First 1
+  if (-not $ExeFile) {
+    throw "Le fichier HomiChat-Setup-*.exe n'a pas ete trouve dans desktop\dist\"
+  }
+  Write-Host "SUCCES : Installateur genere -> $($ExeFile.FullName)" -ForegroundColor Green
+} else {
+  Write-Host "`n[1-2/3] Compilation .exe ignoree (-SkipExe actif)." -ForegroundColor DarkGray
 }
-Write-Host "SUCCES : Installateur genere -> $($ExeFile.FullName)" -ForegroundColor Green
 
-# 2. Architecture des branches GitHub (main, test, frontend-web, frontend-mobile, frontend-desktop)
-Write-Host "`n[3/3] Synchronisation de l'architecture des branches GitHub..." -ForegroundColor Yellow
+# Synchronisation de l'architecture des branches GitHub (main, test, frontend-web, frontend-mobile, frontend-desktop)
+Write-Host "`n[3/3] Synchronisation vers GitHub & Render..." -ForegroundColor Yellow
 Set-Location $RepoRoot
 
 git add .gitignore backend web mobile desktop .github ARCHITECTURE_BRANCHES.md build-and-deploy.ps1
 $pendingChanges = git status --porcelain -- .gitignore backend web mobile desktop .github ARCHITECTURE_BRANCHES.md build-and-deploy.ps1
 if ($pendingChanges) {
-  git commit -m "feat: add HomiChat Windows desktop installer (.exe) and multi-branch CI/CD architecture"
+  git commit -m "feat(admin): Render env-configurable admin credentials and one-time DB_RESET_TOKEN purge"
 }
 
-# Pousser main (Production)
-git branch -M main
+$CurrentBranch = (git rev-parse --abbrev-ref HEAD).Trim()
+if ($CurrentBranch -ne "main") {
+  git branch -f main HEAD
+}
 git push -u origin main
 
-# Creer / mettre a jour les branches dediees et les pousser sur GitHub
 $Branches = @("test", "frontend-web", "frontend-mobile", "frontend-desktop")
 foreach ($br in $Branches) {
   Write-Host " -> Synchronisation de la branche '$br' sur GitHub..." -ForegroundColor Gray
-  git branch -f $br main
+  if ($CurrentBranch -ne $br) {
+    git branch -f $br HEAD
+  }
   git push -u origin $br
 }
 
-# Revenir sur la branche de test par defaut pour les prochains developpements
-git checkout test
-
 Write-Host "`n==========================================================" -ForegroundColor Green
-Write-Host "  TOUT EST TERMINE AVEC SUCCES !" -ForegroundColor Green
-Write-Host "  Installateur Windows : $($ExeFile.FullName)" -ForegroundColor Green
-Write-Host "  Branches GitHub actives : main, test, frontend-web, frontend-mobile, frontend-desktop" -ForegroundColor Green
+Write-Host "  SYNCHRONISATION TERMINEE AVEC SUCCES !" -ForegroundColor Green
+if ($ExeFile) {
+  Write-Host "  Installateur Windows : $($ExeFile.FullName)" -ForegroundColor Green
+}
+Write-Host "  Branches GitHub a jour : main, test, frontend-web, frontend-mobile, frontend-desktop" -ForegroundColor Green
 Write-Host "==========================================================" -ForegroundColor Green
-
-Invoke-Item (Join-Path $RepoRoot "desktop\dist")

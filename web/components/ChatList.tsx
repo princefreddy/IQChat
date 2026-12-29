@@ -433,7 +433,8 @@ export default function ChatList({ user, activeChatId, onSelectChat, onUserUpdat
           {directory
             .filter((u) => {
               if (u.id === currentUser.id) return false;
-              if (u.is_banned && currentUser.username !== "admin") return false;
+              const isCurrentAdmin = Boolean(currentUser.is_admin || currentUser.username === "admin");
+              if (u.is_banned && !isCurrentAdmin) return false;
               if (!dirSearch) return true;
               const q = dirSearch.toLowerCase();
               return u.full_name?.toLowerCase().includes(q) || u.username?.toLowerCase().includes(q);
@@ -486,7 +487,7 @@ export default function ChatList({ user, activeChatId, onSelectChat, onUserUpdat
                   </div>
                 </div>
 
-                {currentUser.username === "admin" && u.username !== "admin" && (
+                {(currentUser.is_admin || currentUser.username === "admin") && !(u.is_admin || u.username === "admin") && (
                   <button
                     type="button"
                     onClick={(e) => {

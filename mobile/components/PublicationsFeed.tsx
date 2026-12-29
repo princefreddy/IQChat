@@ -396,7 +396,7 @@ export default function PublicationsFeed({ user, onStartChat }: PublicationsFeed
             <Text style={styles.actionLabel}>Partager</Text>
           </TouchableOpacity>
 
-          {(user?.username === "admin" || user?.id === item.author_id) && (
+          {(user?.is_admin || user?.username === "admin" || user?.id === item.author_id) && (
             <TouchableOpacity onPress={() => handleDeletePub(item.id)} style={[styles.actionBtn, { marginLeft: 8 }]}>
               <Feather name="trash-2" size={15} color="#f87171" />
             </TouchableOpacity>
