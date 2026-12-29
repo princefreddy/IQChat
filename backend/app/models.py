@@ -119,3 +119,13 @@ class SystemMeta(Base):
     key = Column(String, primary_key=True, index=True)
     value = Column(String, nullable=False)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class UserSticker(Base):
+    __tablename__ = "user_stickers"
+
+    id = Column(String, primary_key=True, index=True)
+    user_id = Column(String, ForeignKey("users.id"), index=True, nullable=False)
+    image_url = Column(String, nullable=False)
+    label = Column(String, nullable=True, default="")
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)

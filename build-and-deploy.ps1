@@ -21,12 +21,12 @@ if (-not $SkipExe) {
     if ($LASTEXITCODE -ne 0) { throw "Echec de npm install dans desktop/" }
   }
 
-  Write-Host "`n[2/3] Generation de l'icone HomiChat (.ico) et compilation de HomiChat-Setup-1.1.0.exe..." -ForegroundColor Yellow
+  Write-Host "`n[2/3] Generation de l'icone HomiChat (.ico) et compilation de HomiChat-Setup-1.2.0.exe..." -ForegroundColor Yellow
   $env:HOMICHAT_API_URL = "https://iqchat-backend.onrender.com"
   npm run dist:win
   if ($LASTEXITCODE -ne 0) { throw "Echec de la compilation de l'installateur Windows .exe" }
 
-  $ExeFile = Get-ChildItem -Path (Join-Path $RepoRoot "desktop\dist\HomiChat-Setup-*.exe") | Select-Object -First 1
+  $ExeFile = Get-ChildItem -Path (Join-Path $RepoRoot "desktop\dist\HomiChat-Setup-*.exe") | Sort-Object LastWriteTime -Descending | Select-Object -First 1
   if (-not $ExeFile) {
     throw "Le fichier HomiChat-Setup-*.exe n'a pas ete trouve dans desktop\dist\"
   }
@@ -42,7 +42,7 @@ Set-Location $RepoRoot
 git add .gitignore backend web mobile desktop .github ARCHITECTURE_BRANCHES.md build-and-deploy.ps1
 $pendingChanges = git status --porcelain -- .gitignore backend web mobile desktop .github ARCHITECTURE_BRANCHES.md build-and-deploy.ps1
 if ($pendingChanges) {
-  git commit -m "feat(admin): Render env-configurable admin credentials and one-time DB_RESET_TOKEN purge"
+  git commit -m "feat(v1.2.0): emojis, stickers & creator studio, smooth scroll/ws, and Option B cloud desktop updates"
 }
 
 $CurrentBranch = (git rev-parse --abbrev-ref HEAD).Trim()

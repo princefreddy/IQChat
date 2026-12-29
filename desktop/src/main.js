@@ -1,14 +1,14 @@
-const { app, BrowserWindow, protocol, session, shell, Menu } = require("electron");
+const { app, BrowserWindow, protocol, session, shell, Menu, ipcMain } = require("electron");
 const path = require("path");
 const fs = require("fs");
 
 const APP_SCHEME = "app";
 const APP_HOST = "homichat";
 const APP_ORIGIN = `${APP_SCHEME}://${APP_HOST}`;
-const API_URL = process.env.HOMICHAT_API_URL || "https://iqchat-backend.onrender.com";
+const API_URL = (process.env.HOMICHAT_API_URL || "https://iqchat-backend.onrender.com").replace(/\/+$/, "");
 
 // Register app://homichat as a standard, secure origin before app is ready.
-// This preserves localStorage across restarts and enables microphone (getUserMedia) & clipboard APIs.
+// Used as instant local renderer and offline fallback when Option B cloud URL is not set or unreachable.
 protocol.registerSchemesAsPrivileged([
   {
     scheme: APP_SCHEME,
@@ -76,7 +76,6 @@ function resolveRendererAsset(rendererRoot, rawPathname) {
   const relativeClean = decodedPath.replace(/^\/+/, "");
   const directCandidate = path.resolve(rendererRoot, relativeClean);
 
-  // Prevent directory traversal outside rendererRoot
   if (!directCandidate.startsWith(rendererRoot)) {
     return null;
   }
@@ -95,7 +94,6 @@ function resolveRendererAsset(rendererRoot, rawPathname) {
     return indexCandidate;
   }
 
-  // Return null for missing static/RSC assets with an explicit extension so Next.js handles 404 properly
   if (path.extname(directCandidate)) {
     return null;
   }
@@ -104,7 +102,67 @@ function resolveRendererAsset(rendererRoot, rawPathname) {
   return isExistingFile(rootIndex) ? rootIndex : null;
 }
 
+async function fetchWithTimeout(url, options = {}, timeoutMs = 3500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Option B Cloud UI Resolver:
+ * Checks HOMICHAT_WEB_URL or Render's /desktop-config (DESKTOP_WEB_URL env var on Render).
+ * If a live HTTPS cloud frontend (e.g., Vercel) is configured and reachable, returns its URL
+ * so all future UI updates appear instantaneously without reinstalling the .exe.
+ * Otherwise falls back cleanly to the bundled app://homichat/ renderer.
+ */
+async function resolveTargetAppUrl() {
+  if (process.env.HOMICHAT_DEV_URL) {
+    return process.env.HOMICHAT_DEV_URL;
+  }
+
+  let candidateUrl = (process.env.HOMICHAT_WEB_URL || "").trim();
+  if (!candidateUrl) {
+    try {
+      const cfgRes = await fetchWithTimeout(`${API_URL}/desktop-config`, { method: "GET" }, 3500);
+      if (cfgRes.ok) {
+        const cfg = await cfgRes.json();
+        if (cfg && typeof cfg.web_url === "string" && cfg.web_url.trim().startsWith("https://")) {
+          candidateUrl = cfg.web_url.trim().replace(/\/+$/, "");
+        }
+      }
+    } catch {
+      // Offline or Render sleeping: fall back immediately to local bundled UI
+    }
+  }
+
+  if (candidateUrl && (candidateUrl.startsWith("https://") || candidateUrl.startsWith("http://localhost"))) {
+    try {
+      const probe = await fetchWithTimeout(candidateUrl, { method: "GET" }, 3500);
+      if (probe.ok) {
+        return candidateUrl;
+      }
+    } catch {
+      // Unreachable: fall back to bundled UI
+    }
+  }
+
+  return `${APP_ORIGIN}/`;
+}
+
 let mainWindow = null;
+let trustedRemoteOrigin = null;
+
+function isInternalAppUrl(url) {
+  if (!url) return false;
+  if (url.startsWith(APP_ORIGIN)) return true;
+  if (process.env.HOMICHAT_DEV_URL && url.startsWith(process.env.HOMICHAT_DEV_URL)) return true;
+  if (trustedRemoteOrigin && url.startsWith(trustedRemoteOrigin)) return true;
+  return false;
+}
 
 function getWindowIconPath() {
   const icoPath = path.join(__dirname, "..", "build", "icon.ico");
@@ -114,8 +172,58 @@ function getWindowIconPath() {
   return undefined;
 }
 
-function createMainWindow() {
+function getSessionBackupFile() {
+  return path.join(app.getPath("userData"), "homichat-session-bridge.json");
+}
+
+function readBackedUpAuth() {
+  try {
+    const file = getSessionBackupFile();
+    if (!fs.existsSync(file)) return null;
+    const raw = fs.readFileSync(file, "utf-8");
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.token && parsed.user) return raw;
+  } catch {}
+  return null;
+}
+
+function writeBackedUpAuth(rawJson) {
+  try {
+    if (!rawJson) return;
+    const parsed = JSON.parse(rawJson);
+    if (parsed && parsed.token && parsed.user) {
+      fs.writeFileSync(getSessionBackupFile(), rawJson, "utf-8");
+    }
+  } catch {}
+}
+
+function clearBackedUpAuth() {
+  try {
+    const file = getSessionBackupFile();
+    if (fs.existsSync(file)) {
+      fs.unlinkSync(file);
+    }
+  } catch {}
+}
+
+ipcMain.on("homichat:sync-auth", (_event, rawJson) => {
+  if (!rawJson) {
+    clearBackedUpAuth();
+  } else {
+    writeBackedUpAuth(rawJson);
+  }
+});
+
+async function createMainWindow() {
   Menu.setApplicationMenu(null);
+
+  const targetUrl = await resolveTargetAppUrl();
+  try {
+    const parsedTarget = new URL(targetUrl);
+    if (parsedTarget.protocol === "https:" || parsedTarget.protocol === "http:") {
+      trustedRemoteOrigin = parsedTarget.origin;
+    }
+  } catch {}
 
   mainWindow = new BrowserWindow({
     width: 1260,
@@ -140,30 +248,53 @@ function createMainWindow() {
     mainWindow?.show();
   });
 
-  // Open external HTTP(S) links in the user's default system browser instead of spawning Electron popups
+  // Bridge auth session seamlessly between local app://homichat and cloud DESKTOP_WEB_URL
+  mainWindow.webContents.on("did-finish-load", async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    try {
+      const currentRaw = await mainWindow.webContents.executeJavaScript(
+        `window.localStorage.getItem("homichat_auth")`,
+        true
+      );
+      if (currentRaw) {
+        writeBackedUpAuth(currentRaw);
+      } else {
+        const backupRaw = readBackedUpAuth();
+        if (backupRaw) {
+          await mainWindow.webContents.executeJavaScript(
+            `if (!window.localStorage.getItem("homichat_auth")) {
+               window.localStorage.setItem("homichat_auth", ${JSON.stringify(backupRaw)});
+               window.location.reload();
+             }`,
+            true
+          );
+        }
+      }
+    } catch {}
+  });
+
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith("http://") || url.startsWith("https://")) {
+    if (!isInternalAppUrl(url) && (url.startsWith("http://") || url.startsWith("https://"))) {
       shell.openExternal(url);
     }
     return { action: "deny" };
   });
 
   mainWindow.webContents.on("will-navigate", (event, url) => {
-    const devUrl = process.env.HOMICHAT_DEV_URL;
-    const isInternal =
-      url.startsWith(APP_ORIGIN) || (devUrl && url.startsWith(devUrl));
-    if (!isInternal && (url.startsWith("http://") || url.startsWith("https://"))) {
+    if (!isInternalAppUrl(url) && (url.startsWith("http://") || url.startsWith("https://"))) {
       event.preventDefault();
       shell.openExternal(url);
     }
   });
 
-  const devUrl = process.env.HOMICHAT_DEV_URL;
-  if (devUrl) {
-    mainWindow.loadURL(devUrl);
-  } else {
-    mainWindow.loadURL(`${APP_ORIGIN}/`);
-  }
+  // Automatic fallback to bundled app://homichat/ if remote load ever fails mid-flight
+  mainWindow.webContents.on("did-fail-load", (_event, errorCode, _errorDesc, validatedURL, isMainFrame) => {
+    if (isMainFrame && errorCode !== -3 && validatedURL && !validatedURL.startsWith(APP_ORIGIN)) {
+      mainWindow?.loadURL(`${APP_ORIGIN}/`);
+    }
+  });
+
+  mainWindow.loadURL(targetUrl);
 
   mainWindow.on("closed", () => {
     mainWindow = null;
@@ -212,7 +343,7 @@ if (!gotTheLock) {
       }
     });
 
-    // Grant microphone (voice messages), notifications, and clipboard permissions to HomiChat UI
+    // Grant microphone (voice messages), notifications, and clipboard permissions to trusted HomiChat origins
     const allowedPermissions = new Set([
       "media",
       "audioCapture",
@@ -223,27 +354,25 @@ if (!gotTheLock) {
 
     session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
       const reqUrl = webContents?.getURL() || "";
-      const isTrusted =
-        reqUrl.startsWith(APP_ORIGIN) ||
-        (process.env.HOMICHAT_DEV_URL && reqUrl.startsWith(process.env.HOMICHAT_DEV_URL));
-      callback(Boolean(isTrusted && allowedPermissions.has(permission)));
+      callback(Boolean(isInternalAppUrl(reqUrl) && allowedPermissions.has(permission)));
     });
 
-    // Ensure CORS headers allow app://homichat against the online API even before backend redeploys
-    const apiOriginPattern = `${API_URL.replace(/\/+$/, "")}/*`;
+    // Ensure CORS headers allow app://homichat and cloud desktop origin against the online API
+    const apiOriginPattern = `${API_URL}/*`;
     session.defaultSession.webRequest.onHeadersReceived(
       { urls: [apiOriginPattern] },
       (details, callback) => {
         const responseHeaders = { ...(details.responseHeaders || {}) };
+        const reqOrigin = trustedRemoteOrigin || APP_ORIGIN;
         const existingAcaoKey = Object.keys(responseHeaders).find(
           (k) => k.toLowerCase() === "access-control-allow-origin"
         );
         if (!existingAcaoKey) {
-          responseHeaders["Access-Control-Allow-Origin"] = [APP_ORIGIN];
+          responseHeaders["Access-Control-Allow-Origin"] = ["*"];
         } else {
           const currentVal = String(responseHeaders[existingAcaoKey]?.[0] || "");
-          if (currentVal !== "*" && currentVal !== APP_ORIGIN) {
-            responseHeaders[existingAcaoKey] = [APP_ORIGIN];
+          if (currentVal !== "*" && currentVal !== APP_ORIGIN && currentVal !== reqOrigin) {
+            responseHeaders[existingAcaoKey] = ["*"];
           }
         }
         const existingHeadersKey = Object.keys(responseHeaders).find(

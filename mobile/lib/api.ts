@@ -220,11 +220,11 @@ export function getUserWsUrl(userId: string, token?: string): string {
 }
 
 /**
- * Get the full URL for an uploaded file.
+ * Get the full URL for an uploaded file or inline data/blob asset.
  */
 export function getUploadUrl(path: string): string {
   if (!path) return "";
-  if (path.startsWith("http")) return path;
+  if (path.startsWith("http") || path.startsWith("data:") || path.startsWith("blob:")) return path;
   return `${BASE_URL}${path}`;
 }
 

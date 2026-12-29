@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import ChatList from "@/components/ChatList";
 import ChatWindow from "@/components/ChatWindow";
@@ -37,11 +37,20 @@ export default function ChatPage() {
     if (!user?.id) return;
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingInterval: ReturnType<typeof setInterval> | null = null;
     let disposed = false;
 
     const connect = () => {
       if (disposed) return;
       ws = new WebSocket(getUserWsUrl(user.id));
+      ws.onopen = () => {
+        if (pingInterval) clearInterval(pingInterval);
+        pingInterval = setInterval(() => {
+          if (ws?.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ event: "ping" }));
+          }
+        }, 25000);
+      };
       ws.onmessage = (ev) => {
         try {
           const data = JSON.parse(ev.data);
@@ -51,17 +60,28 @@ export default function ChatPage() {
         } catch {}
       };
       ws.onclose = () => {
-        if (!disposed) reconnectTimer = setTimeout(connect, 4000);
+        if (pingInterval) clearInterval(pingInterval);
+        if (!disposed) reconnectTimer = setTimeout(connect, 3000);
       };
     };
 
     connect();
     return () => {
       disposed = true;
+      if (pingInterval) clearInterval(pingInterval);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
   }, [user?.id]);
+
+  const handleChatLeft = useCallback(() => {
+    setActiveChatId(null);
+    setChatsRefreshKey((k) => k + 1);
+  }, []);
+
+  const handleChatsUpdated = useCallback(() => {
+    setChatsRefreshKey((k) => k + 1);
+  }, []);
 
   useEffect(() => {
     if (!user) return;
@@ -287,11 +307,8 @@ export default function ChatPage() {
                 <ChatWindow
                   user={user}
                   chatId={activeChatId}
-                  onChatLeft={() => {
-                    setActiveChatId(null);
-                    setChatsRefreshKey((k) => k + 1);
-                  }}
-                  onChatsUpdated={() => setChatsRefreshKey((k) => k + 1)}
+                  onChatLeft={handleChatLeft}
+                  onChatsUpdated={handleChatsUpdated}
                 />
               )}
             </div>

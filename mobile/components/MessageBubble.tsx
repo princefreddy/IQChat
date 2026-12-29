@@ -248,6 +248,19 @@ export default function MessageBubble({
     if (!message.file_url) return null;
     const url = getUploadUrl(message.file_url);
 
+    if (message.file_type === "sticker" || message.type === "sticker") {
+      return (
+        <TouchableOpacity
+          activeOpacity={0.9}
+          onPress={() => (onViewImage ? onViewImage(url) : undefined)}
+          onLongPress={openActionsSheet}
+          style={{ marginTop: message.content ? 6 : 0, alignItems: "center" }}
+        >
+          <Image source={{ uri: url }} style={{ width: 148, height: 148 }} resizeMode="contain" />
+        </TouchableOpacity>
+      );
+    }
+
     if (message.file_type === "image") {
       return (
         <TouchableOpacity

@@ -52,8 +52,12 @@ export function getAuthData(): { token: string; user: any } | null {
  * Save auth data after login/register/profile update.
  */
 export function setAuthData(data: { token: string; user: any }) {
-  localStorage.setItem("homichat_auth", JSON.stringify(data));
+  const serialized = JSON.stringify(data);
+  localStorage.setItem("homichat_auth", serialized);
   localStorage.setItem("homichat_user", JSON.stringify(data.user));
+  if (typeof window !== "undefined") {
+    (window as any).homichatDesktop?.syncAuth?.(serialized);
+  }
 }
 
 /**
@@ -66,6 +70,7 @@ export function clearAuthData() {
     localStorage.removeItem("homichat_user");
     localStorage.removeItem("iqchat_auth");
     localStorage.removeItem("iqchat_user");
+    (window as any).homichatDesktop?.syncAuth?.(null);
   }
 }
 
@@ -202,12 +207,42 @@ export function getUserWsUrl(userId: string): string {
 }
 
 /**
- * Get the full URL for an uploaded file.
+ * Get the full URL for an uploaded file or inline data/blob asset.
  */
 export function getUploadUrl(path: string): string {
   if (!path) return "";
-  if (path.startsWith("http")) return path;
+  if (path.startsWith("http") || path.startsWith("data:") || path.startsWith("blob:")) return path;
   return `${BASE_URL}${path}`;
+}
+
+export interface CustomSticker {
+  id: string;
+  user_id: string;
+  image_url: string;
+  label?: string;
+  created_at: string;
+}
+
+export async function getMyStickers(): Promise<CustomSticker[]> {
+  const res = await apiFetch("/stickers/");
+  if (!res.ok) return [];
+  return res.json();
+}
+
+export async function saveCustomSticker(image_url: string, label = ""): Promise<CustomSticker> {
+  const res = await apiFetch("/stickers/", {
+    method: "POST",
+    body: JSON.stringify({ image_url, label }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Impossible d'enregistrer le sticker");
+  }
+  return res.json();
+}
+
+export async function deleteCustomSticker(stickerId: string): Promise<void> {
+  await apiFetch(`/stickers/${encodeURIComponent(stickerId)}`, { method: "DELETE" });
 }
 
 export { BASE_URL, WS_BASE };

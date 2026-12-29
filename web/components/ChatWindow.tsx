@@ -1,12 +1,32 @@
 "use client";
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import MessageBubble from "./MessageBubble";
 import MessageInput from "./MessageInput";
 import TypingIndicator from "./TypingIndicator";
 import { MessageSkeleton } from "./SkeletonLoader";
 import { useToast } from "./ToastProvider";
-import { apiFetch, getChatWsUrl, chatMemoryCache } from "@/lib/api";
+import { apiFetch, getChatWsUrl, chatMemoryCache, uploadFile, saveCustomSticker } from "@/lib/api";
 import Icon from "./Icon";
+
+function messagesAreEquivalent(prev: any[], incoming: any[]): boolean {
+  if (prev.length !== incoming.length) return false;
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i];
+    const b = incoming[i];
+    if (
+      a.id !== b.id ||
+      a.content !== b.content ||
+      a.is_read !== b.is_read ||
+      a.reaction !== b.reaction ||
+      a.expires_at !== b.expires_at ||
+      a.file_url !== b.file_url ||
+      JSON.stringify(a.reactions || {}) !== JSON.stringify(b.reactions || {})
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export default function ChatWindow({ user, chatId, onChatLeft, onChatsUpdated }: any) {
   const cached = chatMemoryCache[chatId];
@@ -15,11 +35,22 @@ export default function ChatWindow({ user, chatId, onChatLeft, onChatsUpdated }:
   const [loading, setLoading] = useState(!cached);
   const [showAddMember, setShowAddMember] = useState(false);
   const [viewImage, setViewImage] = useState<string | null>(null);
-  const [isConnected, setIsConnected] = useState(true);
+  const [showOfflineBanner, setShowOfflineBanner] = useState(false);
+  const [stickerRefreshKey, setStickerRefreshKey] = useState(0);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
+  const initialScrollDoneForChatRef = useRef<string | null>(null);
+  const offlineTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onChatsUpdatedRef = useRef(onChatsUpdated);
+  const onChatLeftRef = useRef(onChatLeft);
+
+  useEffect(() => {
+    onChatsUpdatedRef.current = onChatsUpdated;
+    onChatLeftRef.current = onChatLeft;
+  }, [onChatsUpdated, onChatLeft]);
+
   const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const { showToast } = useToast();
@@ -42,7 +73,16 @@ export default function ChatWindow({ user, chatId, onChatLeft, onChatsUpdated }:
   const [selectedUsernames, setSelectedUsernames] = useState<string[]>([]);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
-    messagesEndRef.current?.scrollIntoView({ behavior });
+    const el = scrollContainerRef.current;
+    if (el) {
+      if (behavior === "auto") {
+        el.scrollTop = el.scrollHeight;
+      } else {
+        el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      }
+    } else {
+      messagesEndRef.current?.scrollIntoView({ behavior });
+    }
     setHasUnreadBelow(false);
     isNearBottomRef.current = true;
   }, []);
@@ -51,22 +91,58 @@ export default function ChatWindow({ user, chatId, onChatLeft, onChatsUpdated }:
     const el = scrollContainerRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const near = distanceFromBottom < 120;
+    const near = distanceFromBottom < 110;
     isNearBottomRef.current = near;
     if (near) setHasUnreadBelow(false);
   };
 
-  const fetchChat = useCallback(async () => {
-    try {
-      const res = await apiFetch(`/chats/${chatId}`);
-      if (res.ok) {
-        const data = await res.json();
-        chatMemoryCache[chatId] = { chatInfo: data, messages: data.messages };
-        setChatInfo(data);
-        setMessages(data.messages);
+  const fetchChat = useCallback(
+    async (options: { isInitial?: boolean } = {}) => {
+      try {
+        const res = await apiFetch(`/chats/${chatId}`);
+        if (res.ok) {
+          const data = await res.json();
+          const serverMessages: any[] = data.messages || [];
+
+          setChatInfo(data);
+          setMessages((prev) => {
+            // Preserve any in-flight optimistic messages so background syncs never cause flicker
+            const pendingOptimistic = prev.filter((m) => m.status === "sending");
+            const merged =
+              pendingOptimistic.length > 0 ? [...serverMessages, ...pendingOptimistic] : serverMessages;
+            chatMemoryCache[chatId] = { chatInfo: data, messages: merged };
+
+            if (!options.isInitial && messagesAreEquivalent(prev, merged)) {
+              return prev;
+            }
+            return merged;
+          });
+
+          if (options.isInitial && initialScrollDoneForChatRef.current !== chatId) {
+            initialScrollDoneForChatRef.current = chatId;
+            requestAnimationFrame(() => {
+              scrollToBottom("auto");
+            });
+          }
+        }
+      } catch {}
+      setLoading(false);
+    },
+    [chatId, scrollToBottom]
+  );
+
+  // Instant scroll to bottom when switching to a cached conversation
+  useLayoutEffect(() => {
+    const existing = chatMemoryCache[chatId];
+    if (existing && existing.messages?.length > 0) {
+      const el = scrollContainerRef.current;
+      if (el) {
+        el.scrollTop = el.scrollHeight;
       }
-    } catch {}
-    setLoading(false);
+      initialScrollDoneForChatRef.current = chatId;
+    } else {
+      initialScrollDoneForChatRef.current = null;
+    }
   }, [chatId]);
 
   useEffect(() => {
@@ -90,7 +166,7 @@ export default function ChatWindow({ user, chatId, onChatLeft, onChatsUpdated }:
         setSelectedUsernames([]);
         setMemberSearch("");
         await fetchChat();
-        onChatsUpdated?.();
+        onChatsUpdatedRef.current?.();
         showToast(`${selectedUsernames.length} membre(s) ajouté(s)`, "success");
       }
     } catch {}
@@ -104,7 +180,7 @@ export default function ChatWindow({ user, chatId, onChatLeft, onChatsUpdated }:
       if (res.ok) {
         delete chatMemoryCache[chatId];
         showToast(isPrivate ? "Discussion masquée" : "Vous avez quitté le groupe", "info");
-        onChatLeft?.();
+        onChatLeftRef.current?.();
       }
     } catch {}
   };
@@ -116,7 +192,7 @@ export default function ChatWindow({ user, chatId, onChatLeft, onChatsUpdated }:
       if (res.ok) {
         delete chatMemoryCache[chatId];
         showToast("Groupe supprimé", "warning");
-        onChatLeft?.();
+        onChatLeftRef.current?.();
       }
     } catch {}
   };
@@ -148,11 +224,16 @@ export default function ChatWindow({ user, chatId, onChatLeft, onChatsUpdated }:
     return () => clearTimeout(debounce);
   }, [handleSearch]);
 
+  // Core Chat Lifecycle & WebSocket Effect — strictly scoped to [chatId, user.id]
+  // so parent re-renders NEVER tear down the socket or force-scroll the reader!
   useEffect(() => {
     const existing = chatMemoryCache[chatId];
     isNearBottomRef.current = true;
     setHasUnreadBelow(false);
     setReplyingTo(null);
+    setTypingUser(null);
+    setShowOfflineBanner(false);
+
     if (existing) {
       setChatInfo(existing.chatInfo);
       setMessages(existing.messages);
@@ -163,30 +244,61 @@ export default function ChatWindow({ user, chatId, onChatLeft, onChatsUpdated }:
       setMessages([]);
     }
 
-    fetchChat().then(() => {
-      setTimeout(() => scrollToBottom("auto"), 50);
-    });
+    fetchChat({ isInitial: true });
 
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingInterval: ReturnType<typeof setInterval> | null = null;
     let disposed = false;
+
+    const clearOfflineTimer = () => {
+      if (offlineTimerRef.current) {
+        clearTimeout(offlineTimerRef.current);
+        offlineTimerRef.current = null;
+      }
+    };
+
+    const scheduleOfflineBanner = () => {
+      if (disposed || offlineTimerRef.current) return;
+      offlineTimerRef.current = setTimeout(() => {
+        if (!disposed) setShowOfflineBanner(true);
+      }, 3500);
+    };
 
     const connectWs = () => {
       if (disposed) return;
       ws = new WebSocket(getChatWsUrl(chatId, user.id));
       wsRef.current = ws;
 
-      ws.onopen = () => setIsConnected(true);
-      ws.onclose = () => {
-        if (disposed) return;
-        setIsConnected(false);
-        reconnectTimer = setTimeout(connectWs, 3000);
+      ws.onopen = () => {
+        clearOfflineTimer();
+        setShowOfflineBanner(false);
+        if (pingInterval) clearInterval(pingInterval);
+        pingInterval = setInterval(() => {
+          if (ws?.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ event: "ping" }));
+          }
+        }, 24000);
       };
-      ws.onerror = () => setIsConnected(false);
+
+      ws.onclose = () => {
+        if (pingInterval) clearInterval(pingInterval);
+        if (disposed) return;
+        scheduleOfflineBanner();
+        reconnectTimer = setTimeout(connectWs, 1500);
+      };
+
+      ws.onerror = () => {
+        if (!disposed) scheduleOfflineBanner();
+      };
 
       ws.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
+
+          if (data.event === "pong") {
+            return;
+          }
 
           if (data.event === "typing") {
             if (data.is_typing) {
@@ -209,7 +321,7 @@ export default function ChatWindow({ user, chatId, onChatLeft, onChatsUpdated }:
             setMessages((prev) => {
               const next = prev.map((m) => {
                 let updated = m;
-                if (m.sender_id === user.id && data.reader_id !== user.id) {
+                if (m.sender_id === user.id && data.user_id !== user.id) {
                   updated = { ...updated, is_read: true };
                 }
                 const eph = ephMap.get(m.id);
@@ -233,62 +345,79 @@ export default function ChatWindow({ user, chatId, onChatLeft, onChatsUpdated }:
             return;
           }
 
-          // Regular new or updated message
+          if (!data.id) return;
+
           const fromMe = data.sender_id === user.id || !!data.is_own_anonymous;
           if (!fromMe) {
+            setTypingUser(null);
             apiFetch(`/chats/${chatId}/read`, { method: "POST" }).catch(() => {});
           }
 
-          setMessages((prev) => {
-            let isNewAppend = false;
-            const next = (() => {
-              const idx = prev.findIndex((m) => m.id === data.id);
-              if (idx !== -1) {
-                const copy = [...prev];
-                copy[idx] = data;
-                return copy;
-              }
-              if (fromMe) {
-                const optIdx = prev.findIndex((m) => m.status === "sending" && m.content === data.content);
-                if (optIdx !== -1) {
-                  const copy = [...prev];
-                  copy[optIdx] = data;
-                  return copy;
-                }
-              }
-              isNewAppend = true;
-              return [...prev, data];
-            })();
+          let shouldAutoScroll = false;
+          let shouldShowNewPill = false;
 
-            if (chatMemoryCache[chatId]) chatMemoryCache[chatId].messages = next;
-            if (isNewAppend) {
-              if (fromMe || isNearBottomRef.current) {
-                setTimeout(() => scrollToBottom("smooth"), 40);
+          setMessages((prev) => {
+            const idx = prev.findIndex((m) => m.id === data.id);
+            let next: any[];
+
+            if (idx !== -1) {
+              next = [...prev];
+              next[idx] = data;
+            } else if (fromMe) {
+              const optIdx = prev.findIndex(
+                (m) =>
+                  m.status === "sending" &&
+                  m.type === data.type &&
+                  (m.content === data.content || (m.file_type && m.file_type === data.file_type))
+              );
+              if (optIdx !== -1) {
+                next = [...prev];
+                next[optIdx] = data;
               } else {
-                setHasUnreadBelow(true);
+                next = [...prev, data];
+                shouldAutoScroll = true;
+              }
+            } else {
+              next = [...prev, data];
+              if (isNearBottomRef.current) {
+                shouldAutoScroll = true;
+              } else {
+                shouldShowNewPill = true;
               }
             }
+
+            if (chatMemoryCache[chatId]) chatMemoryCache[chatId].messages = next;
             return next;
           });
-          onChatsUpdated?.();
+
+          if (shouldAutoScroll) {
+            requestAnimationFrame(() => scrollToBottom("smooth"));
+          } else if (shouldShowNewPill) {
+            setHasUnreadBelow(true);
+          }
+
+          onChatsUpdatedRef.current?.();
         } catch {}
       };
     };
 
     connectWs();
 
+    // Background metadata sync every 30s — strictly silent (NEVER scrolls!)
     const chatPollInterval = setInterval(() => {
-      fetchChat();
+      fetchChat({ isInitial: false });
     }, 30000);
 
     return () => {
       disposed = true;
+      clearOfflineTimer();
+      if (pingInterval) clearInterval(pingInterval);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
       wsRef.current = null;
       clearInterval(chatPollInterval);
     };
-  }, [chatId, user.id, fetchChat, scrollToBottom, onChatsUpdated]);
+  }, [chatId, user.id, fetchChat, scrollToBottom]);
 
   const sendTypingEvent = useCallback(
     (isTyping: boolean) => {
@@ -307,26 +436,28 @@ export default function ChatWindow({ user, chatId, onChatLeft, onChatsUpdated }:
 
   const handleSend = async (msgData: any) => {
     sendTypingEvent(false);
-    const tempId = `temp-${Date.now()}`;
+    const { rawFile, localPreviewUrl, ...apiPayload } = msgData;
+    const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
     const tempMessage = {
       id: tempId,
       chat_id: chatId,
       sender_id: user.id,
-      sender_username: msgData.is_anonymous ? null : user.username,
-      sender_avatar: msgData.is_anonymous ? null : user.avatar_url,
-      content: msgData.content || "",
-      file_url: msgData.file_url || null,
-      file_type: msgData.file_type || null,
-      file_name: msgData.file_name || null,
+      sender_username: apiPayload.is_anonymous ? null : user.username,
+      sender_avatar: apiPayload.is_anonymous ? null : user.avatar_url,
+      content: apiPayload.content || "",
+      file_url: localPreviewUrl || apiPayload.file_url || null,
+      file_type: apiPayload.file_type || null,
+      file_name: apiPayload.file_name || null,
       created_at: new Date().toISOString(),
-      type: msgData.type || "normal",
-      visible_at: msgData.visible_at || null,
+      type: apiPayload.type || "normal",
+      visible_at: apiPayload.visible_at || null,
       expires_at: null,
-      reply_to_id: msgData.reply_to_id || null,
-      reply_to_sender: msgData.reply_to_sender || null,
-      reply_to_content: msgData.reply_to_content || null,
-      is_anonymous: !!msgData.is_anonymous,
-      is_own_anonymous: !!msgData.is_anonymous,
+      reply_to_id: apiPayload.reply_to_id || null,
+      reply_to_sender: apiPayload.reply_to_sender || null,
+      reply_to_content: apiPayload.reply_to_content || null,
+      is_anonymous: !!apiPayload.is_anonymous,
+      is_own_anonymous: !!apiPayload.is_anonymous,
       reactions: {},
       status: "sending",
     };
@@ -337,20 +468,64 @@ export default function ChatWindow({ user, chatId, onChatLeft, onChatsUpdated }:
       return next;
     });
     setReplyingTo(null);
-    setTimeout(() => scrollToBottom("smooth"), 30);
+    requestAnimationFrame(() => scrollToBottom("smooth"));
 
     try {
+      let finalFileUrl = apiPayload.file_url || null;
+      let finalFileType = apiPayload.file_type || null;
+      let finalFileName = apiPayload.file_name || null;
+
+      if (rawFile) {
+        const uploaded = await uploadFile(rawFile);
+        finalFileUrl = uploaded.url;
+        finalFileType = apiPayload.file_type || uploaded.file_type;
+        finalFileName = apiPayload.file_name || uploaded.original_name;
+      }
+
       const res = await apiFetch("/messages/send", {
         method: "POST",
-        body: JSON.stringify({ chat_id: chatId, ...msgData }),
+        body: JSON.stringify({
+          chat_id: chatId,
+          ...apiPayload,
+          file_url: finalFileUrl,
+          file_type: finalFileType,
+          file_name: finalFileName,
+        }),
       });
-      if (!res.ok) {
+
+      if (localPreviewUrl && localPreviewUrl.startsWith("blob:")) {
+        setTimeout(() => URL.revokeObjectURL(localPreviewUrl), 5000);
+      }
+
+      if (res.ok) {
+        const savedMsg = await res.json();
+        setMessages((prev) => {
+          const alreadyHasSaved = prev.some((m) => m.id === savedMsg.id);
+          const next = alreadyHasSaved
+            ? prev.filter((m) => m.id !== tempId)
+            : prev.map((m) => (m.id === tempId ? savedMsg : m));
+          if (chatMemoryCache[chatId]) chatMemoryCache[chatId].messages = next;
+          return next;
+        });
+        onChatsUpdatedRef.current?.();
+      } else {
         const err = await res.json().catch(() => ({}));
         showToast(err.detail || "Échec de l'envoi", "error");
         setMessages((prev) => prev.map((m) => (m.id === tempId ? { ...m, status: "error" } : m)));
       }
-    } catch {
+    } catch (err: any) {
+      showToast(err?.message || "Erreur réseau lors de l'envoi", "error");
       setMessages((prev) => prev.map((m) => (m.id === tempId ? { ...m, status: "error" } : m)));
+    }
+  };
+
+  const handleSaveSticker = async (imageUrl: string, label?: string) => {
+    try {
+      await saveCustomSticker(imageUrl, label || "Sticker");
+      setStickerRefreshKey((k) => k + 1);
+      showToast("Sticker ajouté à votre collection", "success");
+    } catch (err: any) {
+      showToast(err?.message || "Impossible d'enregistrer ce sticker", "error");
     }
   };
 
@@ -362,7 +537,9 @@ export default function ChatWindow({ user, chatId, onChatLeft, onChatsUpdated }:
       });
       if (res.ok) {
         const updated = await res.json();
-        setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, reaction: updated.reaction, reactions: updated.reactions } : m)));
+        setMessages((prev) =>
+          prev.map((m) => (m.id === msgId ? { ...m, reaction: updated.reaction, reactions: updated.reactions } : m))
+        );
       }
     } catch {}
   };
@@ -383,7 +560,7 @@ export default function ChatWindow({ user, chatId, onChatLeft, onChatsUpdated }:
       const res = await apiFetch(`/chats/${chatId}/accept`, { method: "PATCH" });
       if (res.ok) {
         await fetchChat();
-        onChatsUpdated?.();
+        onChatsUpdatedRef.current?.();
         showToast("Invitation acceptée", "success");
       }
     } catch {}
@@ -396,7 +573,7 @@ export default function ChatWindow({ user, chatId, onChatLeft, onChatsUpdated }:
       if (res.ok) {
         delete chatMemoryCache[chatId];
         showToast("Invitation déclinée", "info");
-        onChatLeft?.();
+        onChatLeftRef.current?.();
       }
     } catch {}
   };
@@ -558,8 +735,8 @@ export default function ChatWindow({ user, chatId, onChatLeft, onChatsUpdated }:
         </div>
       </div>
 
-      {/* Offline Banner */}
-      {!isConnected && (
+      {/* Debounced Offline Banner (only displayed if disconnection truly lasts > 3.5s) */}
+      {showOfflineBanner && (
         <div
           style={{
             backgroundColor: "rgba(239, 68, 68, 0.14)",
@@ -864,7 +1041,8 @@ export default function ChatWindow({ user, chatId, onChatLeft, onChatsUpdated }:
               onReply={() => setReplyingTo(msg)}
               onDelete={handleDeleteMessage}
               onViewImage={(url: string) => setViewImage(url)}
-              onUnlockRefresh={fetchChat}
+              onUnlockRefresh={() => fetchChat({ isInitial: false })}
+              onSaveSticker={handleSaveSticker}
             />
           ))
         )}
@@ -940,6 +1118,7 @@ export default function ChatWindow({ user, chatId, onChatLeft, onChatsUpdated }:
           onCancelReply={() => setReplyingTo(null)}
           externalDelayedUntil={externalDelayedUntil}
           onClearExternalDelay={() => setExternalDelayedUntil(null)}
+          stickerRefreshKey={stickerRefreshKey}
         />
       )}
 

@@ -191,7 +191,10 @@ async def websocket_endpoint(websocket: WebSocket, chat_id: str, user_id: str = 
                 data = json.loads(raw)
                 event_type = data.get("event")
 
-                if event_type == "typing":
+                if event_type == "ping":
+                    await websocket.send_json({"event": "pong"})
+
+                elif event_type == "typing":
                     username = data.get("username", "")
                     is_typing = data.get("is_typing", False)
                     await manager.broadcast_typing(chat_id, resolved_uid or "", username, is_typing)
@@ -216,6 +219,12 @@ async def user_websocket_endpoint(websocket: WebSocket, user_id: str = None, tok
     await manager.connect_user(websocket, resolved_uid)
     try:
         while True:
-            await websocket.receive_text()
+            raw = await websocket.receive_text()
+            try:
+                data = json.loads(raw)
+                if data.get("event") == "ping":
+                    await websocket.send_json({"event": "pong"})
+            except Exception:
+                pass
     except WebSocketDisconnect:
         manager.disconnect_user(websocket, resolved_uid)

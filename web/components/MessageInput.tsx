@@ -3,6 +3,7 @@ import { useState, useRef, useEffect } from "react";
 import { uploadFile, getUploadUrl } from "@/lib/api";
 import { useToast } from "./ToastProvider";
 import Icon, { type IconName } from "./Icon";
+import EmojiStickerPicker from "./EmojiStickerPicker";
 
 function mergeBuffers(channelBuffer: Float32Array[], recordingLength: number): Float32Array {
   const result = new Float32Array(recordingLength);
@@ -11,6 +12,28 @@ function mergeBuffers(channelBuffer: Float32Array[], recordingLength: number): F
     const buffer = channelBuffer[i];
     result.set(buffer, offset);
     offset += buffer.length;
+  }
+  return result;
+}
+
+function downsampleBuffer(buffer: Float32Array, inputRate: number, targetRate = 16000): Float32Array {
+  if (targetRate >= inputRate) return buffer;
+  const ratio = inputRate / targetRate;
+  const newLength = Math.round(buffer.length / ratio);
+  const result = new Float32Array(newLength);
+  let offsetResult = 0;
+  let offsetBuffer = 0;
+  while (offsetResult < result.length) {
+    const nextOffsetBuffer = Math.round((offsetResult + 1) * ratio);
+    let accum = 0;
+    let count = 0;
+    for (let i = offsetBuffer; i < nextOffsetBuffer && i < buffer.length; i++) {
+      accum += buffer[i];
+      count++;
+    }
+    result[offsetResult] = count > 0 ? accum / count : 0;
+    offsetResult++;
+    offsetBuffer = nextOffsetBuffer;
   }
   return result;
 }
@@ -57,6 +80,7 @@ interface MessageInputProps {
   onCancelReply?: () => void;
   externalDelayedUntil?: string | null;
   onClearExternalDelay?: () => void;
+  stickerRefreshKey?: number;
 }
 
 export default function MessageInput({
@@ -67,6 +91,7 @@ export default function MessageInput({
   onCancelReply,
   externalDelayedUntil,
   onClearExternalDelay,
+  stickerRefreshKey = 0,
 }: MessageInputProps) {
   const [content, setContent] = useState("");
   const [isAnonymous, setIsAnonymous] = useState(false);
@@ -108,6 +133,7 @@ export default function MessageInput({
   // Popovers
   const [showPlusMenu, setShowPlusMenu] = useState(false);
   const [showModeMenu, setShowModeMenu] = useState(false);
+  const [showEmojiSticker, setShowEmojiSticker] = useState(false);
   const [wordMysteryInput, setWordMysteryInput] = useState("");
   const [showWordInput, setShowWordInput] = useState(false);
 
@@ -116,6 +142,27 @@ export default function MessageInput({
   const [pendingFile, setPendingFile] = useState<{ url: string; file_type: string; file_name: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const composerRootRef = useRef<HTMLDivElement>(null);
+
+  // Auto-focus textarea immediately when user clicks "Reply" on a message
+  useEffect(() => {
+    if (replyingTo) {
+      textareaRef.current?.focus();
+    }
+  }, [replyingTo]);
+
+  // Close open popovers when clicking outside the composer
+  useEffect(() => {
+    const handleOutsideClick = (ev: MouseEvent) => {
+      if (composerRootRef.current && !composerRootRef.current.contains(ev.target as Node)) {
+        setShowPlusMenu(false);
+        setShowModeMenu(false);
+        setShowEmojiSticker(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutsideClick);
+    return () => document.removeEventListener("mousedown", handleOutsideClick);
+  }, []);
 
   // Typing debounce
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -193,6 +240,9 @@ export default function MessageInput({
   };
 
   const startRecording = async () => {
+    setShowPlusMenu(false);
+    setShowModeMenu(false);
+    setShowEmojiSticker(false);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       streamRef.current = stream;
@@ -235,26 +285,39 @@ export default function MessageInput({
       return;
     }
 
+    // Downsample to crisp 16 kHz wideband voice (3x smaller file, 3x faster upload, 100% iOS/Android/Windows compatible)
+    const targetRate = 16000;
+    const mergedSamples = mergeBuffers(leftChannel, recordingLength);
+    const compactSamples = downsampleBuffer(mergedSamples, sampleRateRef.current, targetRate);
+    const wavBlob = encodeWAV(compactSamples, Math.min(sampleRateRef.current, targetRate));
+    const file = new File([wavBlob], `vocal_${Date.now()}.wav`, { type: "audio/wav" });
+
+    if (sendImmediately) {
+      // Zero-latency optimistic voice bubble: appears immediately in chat while uploading in background!
+      const localPreviewUrl = URL.createObjectURL(wavBlob);
+      dispatchSend(
+        "",
+        {
+          url: localPreviewUrl,
+          file_type: "audio",
+          file_name: "Message vocal",
+        },
+        file,
+        localPreviewUrl
+      );
+      return;
+    }
+
     setUploadingFile(true);
     try {
-      const mergedSamples = mergeBuffers(leftChannel, recordingLength);
-      const wavBlob = encodeWAV(mergedSamples, sampleRateRef.current);
-      const file = new File([wavBlob], "message_vocal.wav", { type: "audio/wav" });
       const result = await uploadFile(file);
-
-      const voiceAttachment = {
+      setPendingFile({
         url: result.url,
         file_type: "audio",
         file_name: "Message vocal",
-      };
-
-      if (sendImmediately) {
-        dispatchSend("", voiceAttachment);
-      } else {
-        setPendingFile(voiceAttachment);
-      }
+      });
     } catch (err: any) {
-      showToast(err.message || "Erreur lors de l'envoi vocal", "error");
+      showToast(err.message || "Erreur lors de la préparation vocale", "error");
     }
     setUploadingFile(false);
   };
@@ -282,6 +345,61 @@ export default function MessageInput({
       isTypingRef.current = false;
       onTyping(false);
     }, 2000);
+  };
+
+  const insertEmojiAtCursor = (emoji: string) => {
+    const el = textareaRef.current;
+    if (!el) {
+      setContent((prev) => prev + emoji);
+      return;
+    }
+    const start = el.selectionStart ?? content.length;
+    const end = el.selectionEnd ?? content.length;
+    const next = content.slice(0, start) + emoji + content.slice(end);
+    setContent(next);
+    handleTyping();
+    requestAnimationFrame(() => {
+      el.focus();
+      const pos = start + emoji.length;
+      el.setSelectionRange(pos, pos);
+    });
+  };
+
+  const handleSendSticker = (stickerUrl: string, label: string) => {
+    let computedVisibleAt: string | null = null;
+    if (msgType === "delayed" && delayDate && delayTime) {
+      const parsed = new Date(`${delayDate}T${delayTime}:00`);
+      if (parsed.getTime() <= Date.now()) {
+        showToast("Choisissez une heure future pour un envoi différé", "warning");
+        return;
+      }
+      computedVisibleAt = parsed.toISOString();
+    }
+    const finalType = msgType === "delayed" ? "sticker" : msgType === "normal" ? "sticker" : msgType;
+
+    onSend({
+      content: "",
+      type: finalType,
+      is_anonymous: isAnonymous,
+      ttl: msgType === "ephemeral" ? ephemeralTtl : null,
+      visible_at: computedVisibleAt,
+      file_url: stickerUrl,
+      file_type: "sticker",
+      file_name: label || "Sticker",
+      reply_to_id: replyingTo?.id || null,
+      reply_to_sender: replyingTo?.sender_username || (replyingTo ? "Anonyme" : null),
+      reply_to_content:
+        replyingTo?.file_type === "sticker"
+          ? "Sticker"
+          : replyingTo?.file_type === "audio"
+          ? "Message vocal"
+          : replyingTo?.content || (replyingTo?.file_name ?? null),
+    });
+
+    if (user?.auto_reset_mode !== false) {
+      setMsgType("normal");
+      setIsAnonymous(false);
+    }
   };
 
   const startGame = (type: string) => {
@@ -342,6 +460,7 @@ export default function MessageInput({
         file_type: result.file_type,
         file_name: result.original_name,
       });
+      textareaRef.current?.focus();
     } catch (err: any) {
       showToast(err.message || "Erreur d'upload", "error");
     }
@@ -349,9 +468,14 @@ export default function MessageInput({
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
-  const dispatchSend = (textToSend: string, fileToSend: typeof pendingFile) => {
+  const dispatchSend = (
+    textToSend: string,
+    fileToSend: typeof pendingFile,
+    rawFile?: File,
+    localPreviewUrl?: string
+  ) => {
     const trimmed = textToSend.trim();
-    if (!trimmed && !fileToSend) return;
+    if (!trimmed && !fileToSend && !rawFile) return;
 
     const finalType = msgType === "delayed" ? "normal" : msgType;
     let computedVisibleAt: string | null = null;
@@ -373,14 +497,22 @@ export default function MessageInput({
       file_url: fileToSend?.url || null,
       file_type: fileToSend?.file_type || null,
       file_name: fileToSend?.file_name || null,
+      rawFile,
+      localPreviewUrl,
       reply_to_id: replyingTo?.id || null,
       reply_to_sender: replyingTo?.sender_username || (replyingTo ? "Anonyme" : null),
-      reply_to_content: replyingTo?.content || (replyingTo?.file_name ?? null),
+      reply_to_content:
+        replyingTo?.file_type === "sticker"
+          ? "Sticker"
+          : replyingTo?.file_type === "audio"
+          ? "Message vocal"
+          : replyingTo?.content || (replyingTo?.file_name ?? null),
     });
 
     setContent("");
     setPendingFile(null);
     setShowModeMenu(false);
+    setShowEmojiSticker(false);
 
     if (user?.auto_reset_mode !== false) {
       setMsgType("normal");
@@ -395,6 +527,18 @@ export default function MessageInput({
 
   const enterSends = user?.enter_to_send !== false;
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Escape") {
+      if (showEmojiSticker || showPlusMenu || showModeMenu) {
+        setShowEmojiSticker(false);
+        setShowPlusMenu(false);
+        setShowModeMenu(false);
+        return;
+      }
+      if (replyingTo) {
+        onCancelReply?.();
+        return;
+      }
+    }
     if (enterSends) {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
@@ -417,6 +561,7 @@ export default function MessageInput({
 
   return (
     <div
+      ref={composerRootRef}
       style={{
         background: "var(--bg-glass)",
         borderTop: "1px solid var(--border-glass)",
@@ -445,7 +590,9 @@ export default function MessageInput({
               Réponse à {replyingTo.sender_username || "Anonyme"}
             </div>
             <div style={{ fontSize: "12px", color: "var(--text-secondary)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-              {replyingTo.file_type === "audio"
+              {replyingTo.file_type === "sticker"
+                ? "Sticker"
+                : replyingTo.file_type === "audio"
                 ? "Message vocal"
                 : replyingTo.file_type
                 ? replyingTo.file_name || "Pièce jointe"
@@ -581,7 +728,7 @@ export default function MessageInput({
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/*,video/*,audio/*,.pdf,.doc,.docx"
+          accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.txt,.csv,.zip"
           style={{ display: "none" }}
           onChange={handleFileSelect}
         />
@@ -595,6 +742,7 @@ export default function MessageInput({
             onClick={() => {
               setShowPlusMenu((v) => !v);
               setShowModeMenu(false);
+              setShowEmojiSticker(false);
               setShowWordInput(false);
             }}
             disabled={uploadingFile || isRecording}
@@ -692,6 +840,33 @@ export default function MessageInput({
           )}
         </div>
 
+        {/* Emoji & Sticker Studio Button */}
+        <div style={{ position: "relative" }}>
+          <button
+            type="button"
+            className={`icon-btn ${showEmojiSticker ? "active" : ""}`}
+            style={{ width: "42px", height: "42px", borderRadius: "12px" }}
+            onClick={() => {
+              setShowEmojiSticker((v) => !v);
+              setShowPlusMenu(false);
+              setShowModeMenu(false);
+            }}
+            disabled={isRecording}
+            title="Emojis & Stickers personnalisés"
+          >
+            <Icon name="smile" size={19} />
+          </button>
+
+          {showEmojiSticker && (
+            <EmojiStickerPicker
+              onSelectEmoji={insertEmojiAtCursor}
+              onSendSticker={handleSendSticker}
+              onClose={() => setShowEmojiSticker(false)}
+              refreshKey={stickerRefreshKey}
+            />
+          )}
+        </div>
+
         {/* Mode Popover Button */}
         <div style={{ position: "relative" }}>
           <button
@@ -701,6 +876,7 @@ export default function MessageInput({
             onClick={() => {
               setShowModeMenu((v) => !v);
               setShowPlusMenu(false);
+              setShowEmojiSticker(false);
             }}
             disabled={isRecording}
             title="Options Slow Communication (Caché, Éphémère, Différé, Anonyme)"

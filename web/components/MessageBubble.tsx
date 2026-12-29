@@ -21,8 +21,10 @@ export default function MessageBubble({
   onDelete,
   onViewImage,
   onUnlockRefresh,
+  onSaveSticker,
 }: any) {
   const isOwn = isOwnProp || !!message.is_own_anonymous;
+  const isSticker = message.type === "sticker" || message.file_type === "sticker";
   const [isRevealed, setIsRevealed] = useState(false);
   const [showReactionPicker, setShowReactionPicker] = useState(false);
   const { showToast } = useToast();
@@ -219,6 +221,29 @@ export default function MessageBubble({
     if (!message.file_url) return null;
     const url = getUploadUrl(message.file_url);
 
+    if (message.file_type === "sticker" || message.type === "sticker") {
+      return (
+        <div style={{ marginTop: message.content ? "6px" : "0", display: "flex", justifyContent: "center" }}>
+          <img
+            src={url}
+            alt={message.file_name || "Sticker"}
+            style={{
+              width: "152px",
+              height: "152px",
+              objectFit: "contain",
+              display: "block",
+              filter: "drop-shadow(0 6px 14px rgba(0, 0, 0, 0.38))",
+              cursor: "pointer",
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (onViewImage) onViewImage(url);
+            }}
+          />
+        </div>
+      );
+    }
+
     if (message.file_type === "image") {
       return (
         <div style={{ marginTop: message.content ? "8px" : "0", borderRadius: "10px", overflow: "hidden" }}>
@@ -388,15 +413,15 @@ export default function MessageBubble({
             if (isHidden) setIsRevealed(!isRevealed);
           }}
           style={{
-            background: isOwn ? "var(--accent-royal)" : "var(--bg-glass)",
-            padding: "11px 15px",
+            background: isSticker && !message.reply_to_id && !isHidden ? "transparent" : isOwn ? "var(--accent-royal)" : "var(--bg-glass)",
+            padding: isSticker && !message.reply_to_id && !isHidden ? "4px 6px" : "11px 15px",
             borderRadius: "16px",
             borderBottomRightRadius: isOwn ? "4px" : "16px",
             borderBottomLeftRadius: !isOwn ? "4px" : "16px",
             cursor: isHidden ? "pointer" : "default",
-            border: "1px solid var(--border-glass)",
+            border: isSticker && !message.reply_to_id && !isHidden ? "none" : "1px solid var(--border-glass)",
             position: "relative",
-            overflow: "hidden",
+            overflow: isSticker && !isHidden ? "visible" : "hidden",
             transition: "all 0.25s",
             opacity: message.status === "sending" ? 0.65 : 1,
             fontSize: "var(--msg-font-size, 15px)",
@@ -446,7 +471,13 @@ export default function MessageBubble({
                 onClick={(e) => {
                   e.stopPropagation();
                   const el = document.getElementById(`msg-${message.reply_to_id}`);
-                  if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+                  if (el) {
+                    el.scrollIntoView({ behavior: "smooth", block: "center" });
+                    el.style.background = "rgba(197, 160, 59, 0.16)";
+                    setTimeout(() => {
+                      el.style.background = "";
+                    }, 1600);
+                  }
                 }}
               >
                 <div style={{ color: isOwn ? "rgba(255,255,255,0.85)" : "var(--accent-gold)", fontWeight: 600, marginBottom: "2px" }}>
@@ -622,6 +653,17 @@ export default function MessageBubble({
                 onClick={() => onReply(message)}
               >
                 <Icon name="reply" size={14} />
+              </button>
+            )}
+            {isSticker && message.file_url && onSaveSticker && !isHidden && (
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: "28px", height: "28px", border: "none" }}
+                title="Ajouter à mes stickers"
+                onClick={() => onSaveSticker(message.file_url, message.file_name || "Sticker")}
+              >
+                <Icon name="plus" size={14} />
               </button>
             )}
             {message.content && !isGame && !isHidden && (

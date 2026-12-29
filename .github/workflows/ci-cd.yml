@@ -1,4 +1,4 @@
-name: HomiChat Multi-Branch CI/CD & Windows .exe
+name: HomiChat Multi-Branch CI/CD (Private Build)
 
 on:
   push:
@@ -12,9 +12,6 @@ on:
     branches:
       - main
       - test
-
-permissions:
-  contents: write
 
 env:
   HOMICHAT_API_URL: https://iqchat-backend.onrender.com
@@ -66,7 +63,7 @@ jobs:
       - run: npx tsc --noEmit
 
   build-desktop-windows:
-    name: Build Windows Installer (.exe)
+    name: Build Private Windows Installer (.exe)
     if: >-
       github.ref_name == 'frontend-desktop' ||
       github.ref_name == 'test' ||
@@ -83,7 +80,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install Pillow for crisp rounded Windows .ico generation
+      - name: Install Pillow for rounded Windows .ico generation
         run: pip install pillow
 
       - name: Install Web dependencies
@@ -100,23 +97,10 @@ jobs:
           HOMICHAT_API_URL: ${{ env.HOMICHAT_API_URL }}
         run: npm run dist:win
 
-      - name: Upload Windows .exe Artifact (Test & Prod)
+      - name: Upload Private Windows .exe Artifact
         uses: actions/upload-artifact@v4
         with:
           name: HomiChat-Windows-Installer-${{ github.ref_name }}
           path: desktop/dist/HomiChat-Setup-*.exe
+          retention-days: 30
           if-no-files-found: error
-
-      - name: Publish Official GitHub Release on Production (main)
-        if: github.event_name == 'push' && github.ref_name == 'main'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v1.1.0-desktop
-          name: HomiChat Windows Desktop (v1.1.0)
-          body: |
-            Installateur officiel **HomiChat pour Windows (64-bit)**.
-            - Téléchargez `HomiChat-Setup-1.1.0.exe` ci-dessous et lancez l'installation.
-            - Connecté au serveur HomiChat en ligne et synchronisé avec les versions Web et Mobile.
-          files: desktop/dist/HomiChat-Setup-*.exe
-          draft: false
-          prerelease: false

@@ -263,8 +263,10 @@ async def delete_message(
     if not msg:
         raise HTTPException(status_code=404, detail="Message introuvable")
 
+    from .auth import is_user_admin
+
     member = _require_chat_membership(db, msg.chat_id, current_user.id)
-    if msg.sender_id != current_user.id and member.role != "admin" and current_user.username != "admin":
+    if msg.sender_id != current_user.id and member.role != "admin" and not is_user_admin(current_user):
         raise HTTPException(status_code=403, detail="Vous ne pouvez supprimer que vos propres messages")
 
     chat_id = msg.chat_id

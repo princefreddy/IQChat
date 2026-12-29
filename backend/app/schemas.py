@@ -177,3 +177,20 @@ class ChatListItemOut(ChatOutBase):
 
 class AnnouncementCreate(BaseModel):
     content: str
+
+
+# --- Sticker Schemas ---
+class StickerCreate(BaseModel):
+    image_url: str
+    label: Optional[str] = ""
+
+
+class StickerOut(BaseModel):
+    id: str
+    user_id: str
+    image_url: str
+    label: Optional[str] = ""
+    created_at: datetime
+
+    class Config:
+        from_attributes = True

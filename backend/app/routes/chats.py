@@ -44,6 +44,8 @@ def summarize_message_preview(msg: models.Message, viewer_id: str, now: datetime
         return "Message éphémère"
     if msg.type in GAME_LABELS:
         return GAME_LABELS[msg.type]
+    if msg.type == "sticker" or msg.file_type == "sticker":
+        return f"Sticker{f' ({msg.file_name})' if msg.file_name and msg.file_name != 'Sticker' else ''}"
     if msg.file_type == "audio":
         return "Message vocal"
     if msg.file_type == "image":

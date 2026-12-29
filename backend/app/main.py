@@ -2,7 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from .db.database import engine, Base, SessionLocal, run_auto_migrations
-from .routes import auth, users, chats, messages, utils, publications
+from .routes import auth, users, chats, messages, utils, publications, stickers
 from .services.websockets import websocket_endpoint, user_websocket_endpoint
 import os
 import mimetypes
@@ -51,6 +51,7 @@ app.include_router(chats.router, prefix="/chats", tags=["chats"])
 app.include_router(messages.router, prefix="/messages", tags=["messages"])
 app.include_router(utils.router, prefix="/utils", tags=["utils"])
 app.include_router(publications.router, prefix="/publications", tags=["publications"])
+app.include_router(stickers.router, prefix="/stickers", tags=["stickers"])
 
 # Serve uploaded files statically
 app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
@@ -58,6 +59,14 @@ app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
 # WebSocket routes (per-chat and per-user presence/events)
 app.add_api_websocket_route("/ws/chat/{chat_id}", websocket_endpoint)
 app.add_api_websocket_route("/ws/user", user_websocket_endpoint)
+
+
+@app.get("/desktop-config")
+def desktop_config():
+    return {
+        "web_url": (os.getenv("DESKTOP_WEB_URL") or "").strip(),
+        "version": "1.2.0",
+    }
 
 
 @app.get("/")
