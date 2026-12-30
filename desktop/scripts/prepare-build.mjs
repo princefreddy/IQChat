@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { patchElectronBuilder } from "./patch-electron-builder.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -212,4 +213,5 @@ if (!fs.existsSync(path.join(webOutDir, "index.html"))) {
 console.log("3/3 — Copie du rendu statique dans desktop/renderer/...");
 fs.rmSync(rendererDir, { recursive: true, force: true });
 fs.cpSync(webOutDir, rendererDir, { recursive: true });
+patchElectronBuilder();
 console.log("[HomiChat Desktop] Préparation terminée avec succès !");

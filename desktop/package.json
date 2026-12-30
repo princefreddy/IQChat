@@ -7,6 +7,7 @@
   "private": true,
   "main": "src/main.js",
   "scripts": {
+    "postinstall": "node scripts/patch-electron-builder.mjs",
     "prepare:build": "node scripts/prepare-build.mjs",
     "start": "node scripts/prepare-build.mjs && electron .",
     "electron:only": "electron .",
@@ -57,6 +58,7 @@
       "uninstallerIcon": "build/icon.ico",
       "installerHeaderIcon": "build/icon.ico",
       "deleteAppDataOnUninstall": false,
+      "differentialPackage": false,
       "runAfterFinish": true
     }
   }
